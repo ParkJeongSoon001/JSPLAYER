@@ -119,6 +119,7 @@ sealed class ScreenState {
     object Home : ScreenState()
     object ServerList : ScreenState()
     object LicensePolicy : ScreenState()
+    object Support : ScreenState()
     object Settings : ScreenState()
     data class Browsing(
         val device: Device<*, *, *>,
@@ -750,6 +751,9 @@ class MainActivity : ComponentActivity() {
                         is ScreenState.LicensePolicy -> {
                             screenState = ScreenState.Home
                         }
+                        is ScreenState.Support -> {
+                            screenState = ScreenState.Home
+                        }
                         is ScreenState.Favorites -> {
                             screenState = ScreenState.Home
                         }
@@ -820,6 +824,9 @@ class MainActivity : ComponentActivity() {
                             screenState = ScreenState.Home
                         }
                         is ScreenState.LicensePolicy -> {
+                            screenState = ScreenState.Home
+                        }
+                        is ScreenState.Support -> {
                             screenState = ScreenState.Home
                         }
                         is ScreenState.Favorites -> {
@@ -1093,6 +1100,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onSettingsClick = { screenState = ScreenState.Settings },
                                 onLicenseClick = { screenState = ScreenState.LicensePolicy },
+                                onSupportClick = { screenState = ScreenState.Support },
                                 onFavoritesClick = { screenState = ScreenState.Favorites },
                                 isTvMode = isTvMode,
                                 onZipClick = { codecZipPickerLauncher.launch("application/zip") },
@@ -1256,6 +1264,13 @@ class MainActivity : ComponentActivity() {
                         }
                         is ScreenState.LicensePolicy -> {
                             LicensePolicyScreen(
+                                isTvMode = isTvMode,
+                                onBackClick = { triggerBack() }
+                            )
+                        }
+                        is ScreenState.Support -> {
+                            SupportScreen(
+                                padding = innerPadding,
                                 isTvMode = isTvMode,
                                 onBackClick = { triggerBack() }
                             )
@@ -8521,6 +8536,7 @@ fun HomeScreen(
     onOneDriveClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
     onLicenseClick: () -> Unit = {},
+    onSupportClick: () -> Unit = {},
     onFavoritesClick: () -> Unit = {},
     isTvMode: Boolean = false,
     onZipClick: () -> Unit = {},
@@ -8564,6 +8580,7 @@ fun HomeScreen(
     var isFtpSftpFocused by remember { mutableStateOf(false) }
     var isGoogleDriveFocused by remember { mutableStateOf(false) }
     var isOneDriveFocused by remember { mutableStateOf(false) }
+    var isSupportFocused by remember { mutableStateOf(false) }
 
     val card1BorderStart = Color(0xFFD280FF)
     val card1BorderEnd   = Color(0xFF7C3AED)
@@ -9146,6 +9163,64 @@ fun HomeScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Text("마이크로소프트 원드라이브 계정에 로그인하여 영상을 스트리밍합니다.", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f))
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                // 원드라이브 바로 아래 후원하기 Card
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(90.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF713F63), Color(0xFF3E2458)),
+                                start = androidx.compose.ui.geometry.Offset(0f, 0f),
+                                end = androidx.compose.ui.geometry.Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+                            )
+                        )
+                        .border(
+                            width = if (isTvMode && isSupportFocused) 2.5.dp else 1.dp,
+                            brush = Brush.linearGradient(
+                                listOf(
+                                    if (isTvMode && isSupportFocused) Color.White else Color(0xFFFF9BCB),
+                                    Color(0xFFC084FC)
+                                )
+                            ),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+                        )
+                        .onFocusChanged { isSupportFocused = it.isFocused }
+                        .focusable()
+                        .onKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionCenter) {
+                                onSupportClick()
+                                true
+                            } else false
+                        }
+                        .clickable { onSupportClick() }
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .background(Color.White.copy(alpha = 0.15f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+                                contentAlignment = androidx.compose.ui.Alignment.Center
+                            ) {
+                                Icon(Icons.Default.FavoriteBorder, null, tint = Color(0xFFFF9BCB), modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text("후원하기", style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                            Spacer(Modifier.weight(1f))
+                            Text(">", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.titleMedium)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text("개발을 응원하고 후원 페이지를 확인해 주세요.", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
                     }
                 }
 
