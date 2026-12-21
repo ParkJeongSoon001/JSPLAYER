@@ -145,15 +145,27 @@ fun AudioPlayerOverlay(
         }
     }
 
+    val localAlbumBitmap = remember(albumArtUri) {
+        try {
+            val p = albumArtUri?.path
+            if (p != null) decodeSampledBitmapFromFile(p, 512, 512) else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+    val displayImageBitmap = remember(artworkBitmap, localAlbumBitmap) {
+        (artworkBitmap ?: localAlbumBitmap)?.asImageBitmap()
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF0F0F1A)) // 세련된 어두운 배경색
     ) {
         // 블러처리된 배경 이미지 (글래스모피즘 분위기 연출)
-        if (artworkBitmap != null) {
+        if (displayImageBitmap != null) {
             Image(
-                bitmap = artworkBitmap!!.asImageBitmap(),
+                bitmap = displayImageBitmap,
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
@@ -161,25 +173,6 @@ fun AudioPlayerOverlay(
                 contentScale = ContentScale.Crop,
                 alpha = 0.25f
             )
-        } else if (albumArtUri != null) {
-            // 로컬 앨범 아트 캐시 파일 로드 (다운샘플링 적용)
-            val bitmap = remember(albumArtUri) {
-                try {
-                    val p = albumArtUri!!.path
-                    if (p != null) decodeSampledBitmapFromFile(p, 512, 512) else null
-                } catch (e: Exception) { null }
-            }
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(40.dp),
-                    contentScale = ContentScale.Crop,
-                    alpha = 0.25f
-                )
-            }
         }
 
         // 그라데이션 어두운 오버레이
@@ -218,30 +211,13 @@ fun AudioPlayerOverlay(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (artworkBitmap != null) {
+                if (displayImageBitmap != null) {
                     Image(
-                        bitmap = artworkBitmap!!.asImageBitmap(),
+                        bitmap = displayImageBitmap,
                         contentDescription = "Album Art",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
-                } else if (albumArtUri != null) {
-                    val bitmap = remember(albumArtUri) {
-                        try {
-                            val p = albumArtUri!!.path
-                            if (p != null) decodeSampledBitmapFromFile(p, 512, 512) else null
-                        } catch (e: Exception) { null }
-                    }
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = "Album Art",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        DefaultMusicIcon()
-                    }
                 } else {
                     DefaultMusicIcon()
                 }

@@ -29,7 +29,7 @@ import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -548,7 +548,7 @@ class MainActivity : ComponentActivity() {
 
         // ── 로컬 HTTP 서버 시작 (캐스팅용) ────────────────────────
         try {
-            localHttpServer = LocalHttpServer.getInstance(this)
+            localHttpServer = LocalHttpServer.getInstance(applicationContext)
             localHttpServer?.start()
         } catch (e: Exception) {
             android.util.Log.e("MainActivity", "LocalHttpServer 시작 실패", e)
@@ -2158,7 +2158,26 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {}
         try { localHttpServer?.stop() } catch (_: Exception) {}
         localHttpServer?.clearSources()
+        PlayerSingleton.clearActivityViews()
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            // UI가 가려지거나 시스템 메모리 압박 시 비필수 캐시 정리
+            if (!isCasting.value) {
+                localHttpServer?.clearSources()
+            }
+            if (PlayerSingleton.isVlcActive) {
+                PlayerSingleton.player?.let { player ->
+                    if (!player.isPlaying) {
+                        player.stop()
+                        player.clearMediaItems()
+                    }
+                }
+            }
+        }
     }
 
     private fun checkForegroundServicePermissions(): Boolean {
@@ -3646,8 +3665,9 @@ fun VideoPlayerScreen(
     var isAssFallback by remember { androidx.compose.runtime.mutableStateOf(false) }
     var vlcTargetSeekPosition by remember { androidx.compose.runtime.mutableStateOf<Long?>(null) }
     var lastSeekTriggerTime by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val appContext = remember(context) { context.applicationContext }
     val vlcPlayer = remember {
-        VlcPlayerWrapper(context).apply {
+        VlcPlayerWrapper(appContext).apply {
             onError = { msg ->
                 (context as? android.app.Activity)?.runOnUiThread {
                     android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
@@ -3665,7 +3685,7 @@ fun VideoPlayerScreen(
 
     // --- Track Selector ---
     val trackSelector = remember(ffmpegFallbackRetry) {
-        val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context)
+        val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(appContext)
         selector.setParameters(
             selector.buildUponParameters()
                 .setPreferredTextLanguage("ko")
@@ -3675,7 +3695,7 @@ fun VideoPlayerScreen(
     }
 
     val exoPlayer = remember(ffmpegFallbackRetry) {
-        val passthroughEnabled = SettingsStore.getAudioPassthroughEnabled(context)
+        val passthroughEnabled = SettingsStore.getAudioPassthroughEnabled(appContext)
         val extensionMode = when {
             // ★ FFmpeg 비디오 디코더가 APK에 번들되었으므로 항상 PREFER 사용
             // ExperimentalFfmpegVideoRenderer가 video/mp4v-es(DivX/Xvid), wmv, vp6 등 처리
@@ -3698,7 +3718,7 @@ fun VideoPlayerScreen(
         // ★ DefaultRenderersFactory 서브클래싱:
         //   buildVideoRenderers() 오버라이드로 ExperimentalFfmpegVideoRenderer를 맨 앞에 삽입
         //   → video/mp4v-es (DivX/Xvid) 재생 시 FFmpeg이 우선 처리
-        val renderersFactory = object : DefaultRenderersFactory(context) {
+        val renderersFactory = object : DefaultRenderersFactory(appContext) {
             override fun buildVideoRenderers(
                 context: android.content.Context,
                 extensionRendererMode: Int,
@@ -3833,7 +3853,7 @@ fun VideoPlayerScreen(
         
         httpDataSourceFactory.setDefaultRequestProperties(finalHeaders)
 
-        val defaultDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, httpDataSourceFactory)
+        val defaultDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(appContext, httpDataSourceFactory)
         
         val customDataSourceFactory = androidx.media3.datasource.DataSource.Factory {
             val defaultDataSource = defaultDataSourceFactory.createDataSource()
@@ -3900,7 +3920,7 @@ fun VideoPlayerScreen(
             list.toTypedArray()
         }
 
-        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context, customExtractorsFactory)
+        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(appContext, customExtractorsFactory)
             .setDataSourceFactory(customDataSourceFactory)
 
         // 외부 파일 탐색기(Solid Explorer 등)의 로컬 프록시 URL 감지
@@ -3927,7 +3947,7 @@ fun VideoPlayerScreen(
             .build()
 
 
-        ExoPlayer.Builder(context, renderersFactory)
+        ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
@@ -4035,7 +4055,9 @@ fun VideoPlayerScreen(
     // --- VLC 폴백 재생 제어 ---
     LaunchedEffect(videoUrl, useVlcFallback, savedPositionForRetry) {
         if (useVlcFallback) {
-            exoPlayer.pause()
+            // VLC로 전환 시 ExoPlayer의 디코더와 버퍼(최대 32MB)를 즉시 해제하여 이중 메모리 점유 방지
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
             val savedPos = PlaybackPositionStore.getPosition(context, videoUrl)
             val vlcStartPosition = pendingVlcStartPositionMs
                 ?: if (savedPositionForRetry > 0L) savedPositionForRetry else savedPos
@@ -4500,6 +4522,8 @@ fun VideoPlayerScreen(
         }
         
         onDispose {
+            // Activity 뷰 참조는 플로팅 플레이어 활성 여부와 무관하게 항상 정리하여 View/Activity 누수 방지
+            PlayerSingleton.activityPlayerView = null
             if (!PlayerSingleton.isFloatingPlayerActive) {
                 mainActivity?.clearPipParams()
                 try {
@@ -4508,7 +4532,6 @@ fun VideoPlayerScreen(
                 PlayerSingleton.mediaSession?.release()
                 PlayerSingleton.mediaSession = null
                 PlayerSingleton.player = null
-                PlayerSingleton.activityPlayerView = null
                 // FFmpeg 폴백으로 플레이어가 재생성될 때 이전 인스턴스 정리
                 exoPlayer.release()
                 android.util.Log.d("VideoPlayerScreen", "Previous ExoPlayer instance released")
@@ -4666,9 +4689,10 @@ fun VideoPlayerScreen(
                 android.util.Log.d("VideoPlayerScreen", "Saved playback position: ${pos}ms / ${dur}ms for $videoUrl")
             }
         }
+        // Activity 소유 View 참조 및 Activity 캡처 콜백은 항상 해제
+        PlayerSingleton.clearActivityViews()
+        vlcPlayer.onError = null
         if (!PlayerSingleton.isFloatingPlayerActive) {
-            PlayerSingleton.activityPlayerView = null
-            PlayerSingleton.activityVlcSurface = null
             PlayerSingleton.vlcPlayer = null
             PlayerSingleton.isVlcActive = false
             exoPlayer.release()
@@ -5400,7 +5424,6 @@ fun VideoPlayerScreen(
         // AVI+Xvid/DivX 파일은 VLC가 직접 재생
         // surfaceChanged에서 실제 화면 크기를 받은 후 재생 시작 → 전체 화면 보장
         if (useVlcFallback) {
-            exoPlayer.pause()
             vlcPlayer.isAssSubtitleActive = isAssFallback
             vlcPlayer.isEmbeddedSubtitleActive = useVlcNativeSubtitle
             
@@ -9168,7 +9191,7 @@ fun HomeScreen(
 
                 Spacer(Modifier.height(12.dp))
 
-                // 원드라이브 바로 아래 후원하기 Card
+                // 원드라이브 바로 아래 커피 한잔 보내기 Card
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -9212,15 +9235,15 @@ fun HomeScreen(
                                     .background(Color.White.copy(alpha = 0.15f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
                                 contentAlignment = androidx.compose.ui.Alignment.Center
                             ) {
-                                Icon(Icons.Default.FavoriteBorder, null, tint = Color(0xFFFF9BCB), modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.LocalCafe, null, tint = Color(0xFFFF9BCB), modifier = Modifier.size(20.dp))
                             }
                             Spacer(Modifier.width(12.dp))
-                            Text("후원하기", style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                            Text("커피 한잔 보내기", style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                             Spacer(Modifier.weight(1f))
                             Text(">", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.titleMedium)
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text("개발을 응원하고 후원 페이지를 확인해 주세요.", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
+                        Text("개발자에게 커피 한잔 보내기", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
                     }
                 }
 

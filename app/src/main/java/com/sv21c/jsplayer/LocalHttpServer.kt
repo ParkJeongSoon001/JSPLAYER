@@ -17,17 +17,22 @@ import java.util.concurrent.ConcurrentHashMap
  * 자막 파일도 HTTP로 제공합니다.
  */
 class LocalHttpServer(
-    private val context: Context,
+    context: Context,
     port: Int = 0 // 0이면 자동 할당
 ) : NanoHTTPD(port) {
 
+    private val context: Context = context.applicationContext
+
     companion object {
         private const val TAG = "LocalHttpServer"
-        private var instance: LocalHttpServer? = null
+        @Volatile private var instance: LocalHttpServer? = null
 
         fun getInstance(context: Context): LocalHttpServer {
-            return instance ?: LocalHttpServer(context, 0).also {
-                instance = it
+            val appContext = context.applicationContext
+            return instance ?: synchronized(this) {
+                instance ?: LocalHttpServer(appContext, 0).also {
+                    instance = it
+                }
             }
         }
     }
