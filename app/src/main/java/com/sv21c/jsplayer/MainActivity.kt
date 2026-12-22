@@ -9196,61 +9196,65 @@ fun HomeScreen(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                // 커피 한잔 보내기 메뉴 표시 여부 (로직 유지, UI만 숨김)
+                val showSupportMenu = false
+                if (showSupportMenu) {
+                    Spacer(Modifier.height(12.dp))
 
-                // 원드라이브 바로 아래 커피 한잔 보내기 Card
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(90.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF713F63), Color(0xFF3E2458)),
-                                start = androidx.compose.ui.geometry.Offset(0f, 0f),
-                                end = androidx.compose.ui.geometry.Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
-                            )
-                        )
-                        .border(
-                            width = if (isTvMode && isSupportFocused) 2.5.dp else 1.dp,
-                            brush = Brush.linearGradient(
-                                listOf(
-                                    if (isTvMode && isSupportFocused) Color.White else Color(0xFFFF9BCB),
-                                    Color(0xFFC084FC)
+                    // 원드라이브 바로 아래 커피 한잔 보내기 Card
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(90.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF713F63), Color(0xFF3E2458)),
+                                    start = androidx.compose.ui.geometry.Offset(0f, 0f),
+                                    end = androidx.compose.ui.geometry.Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
                                 )
-                            ),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
-                        )
-                        .onFocusChanged { isSupportFocused = it.isFocused }
-                        .focusable()
-                        .onKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionCenter) {
-                                onSupportClick()
-                                true
-                            } else false
-                        }
-                        .clickable { onSupportClick() }
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .background(Color.White.copy(alpha = 0.15f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
-                                contentAlignment = androidx.compose.ui.Alignment.Center
-                            ) {
-                                Icon(Icons.Default.LocalCafe, null, tint = Color(0xFFFF9BCB), modifier = Modifier.size(20.dp))
+                            )
+                            .border(
+                                width = if (isTvMode && isSupportFocused) 2.5.dp else 1.dp,
+                                brush = Brush.linearGradient(
+                                    listOf(
+                                        if (isTvMode && isSupportFocused) Color.White else Color(0xFFFF9BCB),
+                                        Color(0xFFC084FC)
+                                    )
+                                ),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+                            )
+                            .onFocusChanged { isSupportFocused = it.isFocused }
+                            .focusable()
+                            .onKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionCenter) {
+                                    onSupportClick()
+                                    true
+                                } else false
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Text("커피 한잔 보내기", style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                            Spacer(Modifier.weight(1f))
-                            Text(">", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.titleMedium)
+                            .clickable { onSupportClick() }
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .background(Color.White.copy(alpha = 0.15f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+                                    contentAlignment = androidx.compose.ui.Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.LocalCafe, null, tint = Color(0xFFFF9BCB), modifier = Modifier.size(20.dp))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Text("커피 한잔 보내기", style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                                Spacer(Modifier.weight(1f))
+                                Text(">", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.titleMedium)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text("개발자에게 커피 한잔 보내기", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text("개발자에게 커피 한잔 보내기", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.75f))
                     }
                 }
 
