@@ -34,6 +34,12 @@ class FtpDataSource(
     private var bytesToRead: Long = 0
     private var opened: Boolean = false
 
+    // 동일 URI 재오픈(초기 MKV Cues 탐색, 재생 중 Seek 등) 시 중복 listFiles()/SIZE 조회 생략용 캐시
+    private var cachedUri: Uri? = null
+    private var cachedTargetFileName: String? = null
+    private var cachedTotalSize: Long = C.LENGTH_UNSET.toLong()
+    private var cachedEncoding: String? = null
+
     override fun open(dataSpec: DataSpec): Long {
         Log.d(TAG, "open() called: uri=${dataSpec.uri}, position=${dataSpec.position}, length=${dataSpec.length}, encoding=$encoding")
         // 이전 연결이 남아있으면 정리
@@ -71,15 +77,24 @@ class FtpDataSource(
             ftpClient.dataTimeout = java.time.Duration.ofMillis(30000)  // 데이터 소켓 타임아웃
             ftpClient.setBufferSize(256 * 1024)  // 데이터 전송 버퍼 크기 (메모리 절약)
 
+            // 동일 URI 여부 확인 (다른 파일이면 캐시 초기화)
+            if (cachedUri != dataSpec.uri) {
+                cachedUri = null
+                cachedTargetFileName = null
+                cachedTotalSize = C.LENGTH_UNSET.toLong()
+                cachedEncoding = null
+            }
+
             // ── 인코딩 설정 (connect() 전에 해야 함) ──
-            when (encoding) {
+            val effectiveEncoding = cachedEncoding ?: encoding
+            when (effectiveEncoding) {
                 "AUTO" -> {
                     // 자동 감지: UTF-8 먼저 시도
                     ftpClient.setAutodetectUTF8(true)
                     ftpClient.controlEncoding = "UTF-8"
                 }
                 else -> {
-                    ftpClient.controlEncoding = encoding
+                    ftpClient.controlEncoding = effectiveEncoding
                 }
             }
 
@@ -101,27 +116,29 @@ class FtpDataSource(
             val parentPath = if (lastSlash >= 0) remotePath.substring(0, lastSlash) else ""
             val fileName = if (lastSlash >= 0) remotePath.substring(lastSlash + 1) else remotePath
 
-            var targetFileName = fileName
+            var targetFileName = cachedTargetFileName ?: fileName
             var isCdSuccessful = false
 
             if (parentPath.isNotEmpty()) {
                 if (ftpClient.changeWorkingDirectory(parentPath)) {
                     isCdSuccessful = true
                     Log.d(TAG, "Successfully changed FTP directory to: $parentPath")
-                    
-                    val ftpFiles = try { ftpClient.listFiles() } catch (e: Exception) { null }
-                    if (ftpFiles != null) {
-                        val targetNfc = java.text.Normalizer.normalize(fileName, java.text.Normalizer.Form.NFC)
-                        val targetNfd = java.text.Normalizer.normalize(fileName, java.text.Normalizer.Form.NFD)
-                        val matched = ftpFiles.find { file ->
-                            val name = file.name ?: ""
-                            val fileNfc = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
-                            val fileNfd = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
-                            fileNfc.equals(targetNfc, ignoreCase = true) || fileNfd.equals(targetNfd, ignoreCase = true)
-                        }
-                        if (matched != null) {
-                            targetFileName = matched.name
-                            Log.d(TAG, "FTP File matched in directory: $targetFileName")
+
+                    if (cachedTargetFileName == null) {
+                        val ftpFiles = try { ftpClient.listFiles() } catch (e: Exception) { null }
+                        if (ftpFiles != null) {
+                            val targetNfc = java.text.Normalizer.normalize(fileName, java.text.Normalizer.Form.NFC)
+                            val targetNfd = java.text.Normalizer.normalize(fileName, java.text.Normalizer.Form.NFD)
+                            val matched = ftpFiles.find { file ->
+                                val name = file.name ?: ""
+                                val fileNfc = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
+                                val fileNfd = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
+                                fileNfc.equals(targetNfc, ignoreCase = true) || fileNfd.equals(targetNfd, ignoreCase = true)
+                            }
+                            if (matched != null) {
+                                targetFileName = matched.name
+                                Log.d(TAG, "FTP File matched in directory: $targetFileName")
+                            }
                         }
                     }
                 } else {
@@ -131,12 +148,11 @@ class FtpDataSource(
 
             val queryPath = if (isCdSuccessful) targetFileName else remotePath
 
-            // 파일 크기 조회
-            val fileSize: Long? = ftpClient.queryFileSize(queryPath)
-            val totalSize: Long = if (fileSize != null) {
-                fileSize
+            // 파일 크기 조회 (캐시된 값이 있으면 재사용)
+            val totalSize: Long = if (cachedTotalSize != C.LENGTH_UNSET.toLong()) {
+                cachedTotalSize
             } else {
-                C.LENGTH_UNSET.toLong()
+                ftpClient.queryFileSize(queryPath) ?: C.LENGTH_UNSET.toLong()
             }
 
             // Seek: REST 명령으로 시작 위치 설정
@@ -228,6 +244,12 @@ class FtpDataSource(
                 inputStream = java.io.BufferedInputStream(stream, 256 * 1024)
                 client = retryClient
 
+                // 성공한 파일 메타데이터 캐싱
+                cachedUri = dataSpec.uri
+                cachedTargetFileName = targetFileNameRetry
+                cachedTotalSize = retryTotalSize
+                cachedEncoding = "EUC-KR"
+
                 bytesToRead = if (dataSpec.length == C.LENGTH_UNSET.toLong()) {
                     if (retryTotalSize != C.LENGTH_UNSET.toLong()) {
                         retryTotalSize - dataSpec.position
@@ -242,6 +264,12 @@ class FtpDataSource(
             } else {
                 inputStream = java.io.BufferedInputStream(stream, 256 * 1024) // 256KB buffer (메모리 절약)
                 client = ftpClient
+
+                // 성공한 파일 메타데이터 캐싱
+                cachedUri = dataSpec.uri
+                cachedTargetFileName = targetFileName
+                cachedTotalSize = totalSize
+                cachedEncoding = if (effectiveEncoding == "AUTO") "UTF-8" else effectiveEncoding
 
                 bytesToRead = if (dataSpec.length == C.LENGTH_UNSET.toLong()) {
                     if (totalSize != C.LENGTH_UNSET.toLong()) {
@@ -293,17 +321,9 @@ class FtpDataSource(
 
     override fun close() {
         uri = null
-        try {
-            client?.let { ftpClient ->
-                if (ftpClient.isConnected) {
-                    try {
-                        ftpClient.abort()
-                    } catch (_: Exception) {}
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "close() FTP abort failed: ${e.message}")
-        }
+        // 데이터 스트림을 먼저 닫고 제어 연결을 즉시 종료한다.
+        // (연결을 재사용하지 않고 바로 disconnect() 하므로 abort()는 불필요하며,
+        //  전송 중 abort() 호출 시 ipDISK 등 다수 FTP 서버에서 응답하지 않아 defaultTimeout(15초) 동안 블로킹됨)
         try {
             inputStream?.close()
         } catch (e: Exception) {

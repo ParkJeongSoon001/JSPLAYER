@@ -36,17 +36,21 @@ object WebDavManager {
         "/nextcloud/remote.php/webdav"
     )
 
-    private fun buildSardine(username: String, password: String): OkHttpSardine {
-        val client = OkHttpClient.Builder()
+    private fun buildHttpClient(username: String, password: String): OkHttpClient {
+        val builder = OkHttpClient.Builder()
             .ignoreSslErrors()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
-            .build()
-        val sardine = OkHttpSardine(client)
         if (username.isNotBlank()) {
-            sardine.setCredentials(username, password)
+            // sardine.setCredentials()는 BasicAuthenticator만 등록하므로 Digest 미지원.
+            // Basic + Digest 겸용 Authenticator를 OkHttpClient에 직접 설정한다.
+            builder.authenticator(HttpBasicDigestAuthenticator(username, password))
         }
-        return sardine
+        return builder.build()
+    }
+
+    private fun buildSardine(client: OkHttpClient): OkHttpSardine {
+        return OkHttpSardine(client)
     }
 
     /** URL의 기본 origin(protocol + host + port) 추출 */
@@ -65,14 +69,15 @@ object WebDavManager {
      * 루트에서 405가 나올 경우 자동으로 다른 경로를 시도함.
      */
     fun listFiles(url: String, username: String, password: String): Result<List<WebDavItem>> {
-        val sardine = buildSardine(username, password)
+        val httpClient = buildHttpClient(username, password)
+        val sardine = buildSardine(httpClient)
 
         // url이 이미 하위 경로를 포함하고 있으면 그대로 시도
         val cleanUrl = if (url.endsWith("/")) url else "$url/"
         val origin = originOf(cleanUrl)
 
         // 1) 전달된 URL 그대로 먼저 시도
-        val directResult = tryList(sardine, cleanUrl)
+        val directResult = tryList(sardine, httpClient, cleanUrl)
         if (directResult.isSuccess) return directResult
 
         // 405 / 403 / 방법 없음 오류면 대체 경로 시도
@@ -87,15 +92,27 @@ object WebDavManager {
         Log.w(TAG, "Root path failed ($directErr), trying fallback WebDAV paths...")
 
         // 2) 루트 origin에서 대체 경로 순차 시도
+        var authFailedPath: String? = null
         for (candidate in WEBDAV_PATH_CANDIDATES) {
             if (candidate.isEmpty()) continue  // 빈 경로는 이미 시도함
             val candidateUrl = "$origin$candidate/"
             Log.d(TAG, "Trying WebDAV path: $candidateUrl")
-            val res = tryList(sardine, candidateUrl)
+            val res = tryList(sardine, httpClient, candidateUrl)
             if (res.isSuccess) {
                 Log.d(TAG, "WebDAV found at: $candidateUrl")
                 return res
             }
+            val errMsg = res.exceptionOrNull()?.message ?: ""
+            if (errMsg.contains("401") || errMsg.contains("Unauthorized", ignoreCase = true)) {
+                authFailedPath = candidateUrl
+            }
+        }
+
+        // 401 인증 실패 경로가 있었다면 경로 오류가 아닌 인증 오류로 안내
+        if (authFailedPath != null) {
+            return Result.failure(
+                Exception("인증에 실패했습니다 (401 Unauthorized).\n아이디 또는 비밀번호를 확인해 주세요.\n(감지된 WebDAV 경로: $authFailedPath)")
+            )
         }
 
         // 모든 경로 실패
@@ -104,10 +121,39 @@ object WebDavManager {
         )
     }
 
-    private fun tryList(sardine: OkHttpSardine, url: String): Result<List<WebDavItem>> {
+    private fun normalizePath(urlOrPath: String): String {
+        val rawPath = try {
+            if (urlOrPath.startsWith("http://", ignoreCase = true) ||
+                urlOrPath.startsWith("https://", ignoreCase = true)
+            ) {
+                java.net.URI(urlOrPath).rawPath ?: "/"
+            } else {
+                urlOrPath
+            }
+        } catch (_: Exception) {
+            urlOrPath
+        }
+        val decoded = try {
+            java.net.URLDecoder.decode(rawPath, "UTF-8")
+        } catch (_: Exception) {
+            rawPath
+        }
+        return decoded.trimEnd('/').ifEmpty { "/" }
+    }
+
+    private fun tryList(sardine: OkHttpSardine, httpClient: OkHttpClient, url: String): Result<List<WebDavItem>> {
         return try {
             val resources: List<DavResource> = sardine.list(url)
-            val items = resources.drop(1).map { res ->
+            val requestPath = normalizePath(url)
+            Log.d(TAG, "tryList($url): sardine returned ${resources.size} resources (requestPath=$requestPath)")
+
+            // 무조건 drop(1) 하지 않고, 요청 경로와 일치하는 자기 자신(self) 항목만 제외
+            // (ipTIME NAS 등은 PROPFIND 응답에 자기 자신을 포함하지 않고 [0]부터 하위 폴더를 반환함)
+            val items = resources.filter { res ->
+                val resHref = res.href?.toString() ?: ""
+                val resPath = normalizePath(resHref)
+                resPath != requestPath
+            }.map { res ->
                 val resHref = res.href?.toString() ?: ""
                 val fullUrl = if (resHref.startsWith("http")) resHref
                               else "${url.trimEnd('/')}/${res.name}"

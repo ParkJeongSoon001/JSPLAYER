@@ -20,35 +20,46 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
-# Media3 (ExoPlayer) Dynamic Factory & Extension keep rules
--keep class androidx.media3.exoplayer.hls.** { *; }
--keep class androidx.media3.exoplayer.dash.** { *; }
--keep class androidx.media3.exoplayer.rtsp.** { *; }
+# Media3 (ExoPlayer) Dynamic Factory & FFmpeg reflection keep rules
+# (HLS/DASH/RTSP factories are already kept by androidx.media3:media3-exoplayer consumer rules)
 -keep class androidx.media3.exoplayer.source.ProgressiveMediaSource$Factory { *; }
 -keep class androidx.media3.exoplayer.source.DefaultMediaSourceFactory { *; }
+-keep class androidx.media3.decoder.ffmpeg.FfmpegLibrary {
+    static androidx.media3.common.util.LibraryLoader LOADER;
+    public static boolean isAvailable();
+    public static boolean supportsFormat(java.lang.String);
+    private static boolean ffmpegHasDecoder(java.lang.String);
+}
+-keep class androidx.media3.decoder.ffmpeg.ExperimentalFfmpegVideoRenderer { *; }
+-keepclassmembers class androidx.media3.common.util.LibraryLoader {
+    private boolean isLoaded;
+    private boolean failed;
+}
 
-# JUPnP DLNA keep rules
--keep class org.jupnp.** { *; }
--keep interface org.jupnp.** { *; }
--keep class org.eclipse.jetty.** { *; }
+# JUPnP DLNA & Jetty keep rules
+# (org.jupnp.** is already covered by org.jupnp:org.jupnp.android consumer rules)
+-keep class org.eclipse.jetty.util.log.** { *; }
+-keep class * implements org.eclipse.jetty.http.HttpFieldPreEncoder { *; }
 
-# LibVLC keep rules
+# LibVLC keep rules (JNI callbacks)
 -keep class org.videolan.libvlc.** { *; }
 
 # NanoHTTPD keep rules
 -keep class fi.iki.elonen.** { *; }
 
-# SMB (jCIFS-NG) & WebDAV keep rules
+# SMB (jCIFS-NG) keep rules
+# (WebDAV/Sardine is already covered by sardine-android consumer rules)
 -keep class jcifs.** { *; }
--keep class com.github.sardine.** { *; }
 
 # SSHJ & BouncyCastle keep rules
 -keep class com.hierynomus.** { *; }
 -keep class net.schmizz.** { *; }
--keep class org.bouncycastle.** { *; }
+# BouncyCastleProvider loads JCA/JCE algorithm providers via Class.forName;
+# allow R8 to shrink/optimize/obfuscate unused packages (e.g., pqc, oer, cms, crypto, asn1, math).
+-keep class org.bouncycastle.jce.provider.** { *; }
+-keep class org.bouncycastle.jcajce.provider.** { *; }
 
-# MSAL (OneDrive) keep rules
--keep class com.microsoft.identity.** { *; }
+# MSAL (OneDrive) is already covered by com.microsoft.identity.client:msal consumer rules.
 
 # Google Drive API uses reflection to instantiate JSON error and response models.
 # Keep the error model (including nested details classes) and generated Drive models
@@ -60,7 +71,8 @@
     @com.google.api.client.util.Key <fields>;
 }
 
-# OkHttp & Coroutines keep rules
+# OkHttp & Coroutines dontwarn rules
+# (OkHttp 4.12.0 ships its own official okhttp3.pro consumer rules)
 -dontwarn okhttp3.**
 -dontwarn org.xmlpull.v1.**
 -dontwarn com.sun.net.httpserver.**
@@ -78,5 +90,4 @@
 -dontwarn com.google.auto.value.AutoValue
 -dontwarn com.microsoft.device.display.**
 
--keep class okhttp3.** { *; }
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod

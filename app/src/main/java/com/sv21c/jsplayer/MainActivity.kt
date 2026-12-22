@@ -3829,29 +3829,39 @@ fun VideoPlayerScreen(
 
         var finalVideoUrl = videoUrl
         val finalHeaders = httpHeaders.toMutableMap()
-        val httpDataSourceFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(30000)
-            .setReadTimeoutMs(30000)
-            
+        var extractedHttpCreds: Pair<String, String>? = null
         try {
             val uri = android.net.Uri.parse(videoUrl)
             if (uri.scheme?.lowercase()?.startsWith("http") == true) {
-                val userInfo = uri.userInfo
+                val creds = HttpBasicDigestAuthenticator.parseCredentialsFromUri(uri)
                 val encodedUserInfo = uri.encodedUserInfo
-                if (!userInfo.isNullOrBlank() && !encodedUserInfo.isNullOrBlank()) {
-                    val authHeader = "Basic " + android.util.Base64.encodeToString(userInfo.toByteArray(kotlin.text.Charsets.UTF_8), android.util.Base64.NO_WRAP)
-                    finalHeaders["Authorization"] = authHeader
-                    
+                if (creds != null && !encodedUserInfo.isNullOrBlank()) {
+                    extractedHttpCreds = creds
                     finalVideoUrl = videoUrl.replaceFirst("://$encodedUserInfo@", "://")
-                    android.util.Log.d("VideoPlayerScreen", "Extracted userInfo from HTTP URL and added Authorization header.")
+                    android.util.Log.d("VideoPlayerScreen", "Extracted userInfo from HTTP URL for Basic/Digest auth.")
                 }
             }
         } catch (e: Exception) {
             android.util.Log.e("VideoPlayerScreen", "Failed to parse UserInfo from URL", e)
         }
-        
-        httpDataSourceFactory.setDefaultRequestProperties(finalHeaders)
+
+        val httpDataSourceFactory: androidx.media3.datasource.HttpDataSource.Factory =
+            if (extractedHttpCreds != null) {
+                val okHttpClient = okhttp3.OkHttpClient.Builder()
+                    .ignoreSslErrors()
+                    .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .authenticator(HttpBasicDigestAuthenticator(extractedHttpCreds.first, extractedHttpCreds.second))
+                    .build()
+                androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okHttpClient)
+                    .setDefaultRequestProperties(finalHeaders)
+            } else {
+                androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(30000)
+                    .setReadTimeoutMs(30000)
+                    .setDefaultRequestProperties(finalHeaders)
+            }
 
         val defaultDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(appContext, httpDataSourceFactory)
         
@@ -7368,28 +7378,25 @@ suspend fun downloadAndProcessSubtitle(context: android.content.Context, subtitl
         } else if (subtitleUrl.startsWith("http")) {
             val encodedUrl = getSafeEncodedUrl(subtitleUrl)
             val uri = android.net.Uri.parse(encodedUrl)
-            val userInfo = uri.userInfo
+            val creds = HttpBasicDigestAuthenticator.parseCredentialsFromUri(uri)
             val encodedUserInfo = uri.encodedUserInfo
-            val authHeader = if (!userInfo.isNullOrBlank() && !encodedUserInfo.isNullOrBlank()) {
-                "Basic " + android.util.Base64.encodeToString(userInfo.toByteArray(kotlin.text.Charsets.UTF_8), android.util.Base64.NO_WRAP)
-            } else null
-            
             val urlStr = if (!encodedUserInfo.isNullOrBlank()) encodedUrl.replaceFirst("://$encodedUserInfo@", "://") else encodedUrl
-            val urlObj = java.net.URL(urlStr)
-            val conn = urlObj.openConnection() as java.net.HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 8000
-            conn.readTimeout = 10000
-            
+
+            val clientBuilder = okhttp3.OkHttpClient.Builder()
+                .ignoreSslErrors()
+                .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            if (creds != null && httpHeaders?.keys?.none { it.equals("Authorization", ignoreCase = true) } != false) {
+                clientBuilder.authenticator(HttpBasicDigestAuthenticator(creds.first, creds.second))
+            }
+            val requestBuilder = okhttp3.Request.Builder().url(urlStr).get()
             httpHeaders?.forEach { (k, v) ->
-                conn.setRequestProperty(k, v)
+                requestBuilder.header(k, v)
             }
-            
-            if (authHeader != null && conn.getRequestProperty("Authorization") == null) {
-                conn.setRequestProperty("Authorization", authHeader)
+            clientBuilder.build().newCall(requestBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null to null
+                response.body?.byteStream()?.readBytesWithLimit()
             }
-            if (conn.responseCode !in 200..299) return@withContext null to null
-            conn.inputStream.readBytesWithLimit()
         } else if (subtitleUrl.startsWith("sftp://")) {
             val uri = android.net.Uri.parse(subtitleUrl)
             val userInfo = uri.userInfo

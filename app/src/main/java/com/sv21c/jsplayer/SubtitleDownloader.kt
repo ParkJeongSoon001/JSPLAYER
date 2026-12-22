@@ -12,20 +12,32 @@ object SubtitleDownloader {
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val uri = Uri.parse(uriStr)
-                val httpDataSourceFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(8000)
-                    .setReadTimeoutMs(10000)
                 var finalUriStr = uriStr
-                if (uri.scheme?.lowercase()?.startsWith("http") == true) {
-                    val userInfo = uri.userInfo
-                    val encodedUserInfo = uri.encodedUserInfo
-                    if (!userInfo.isNullOrBlank() && !encodedUserInfo.isNullOrBlank()) {
-                        val authHeader = "Basic " + android.util.Base64.encodeToString(userInfo.toByteArray(kotlin.text.Charsets.UTF_8), android.util.Base64.NO_WRAP)
-                        httpDataSourceFactory.setDefaultRequestProperties(mapOf("Authorization" to authHeader))
-                        finalUriStr = uriStr.replaceFirst("://$encodedUserInfo@", "://")
+                val httpDataSourceFactory: androidx.media3.datasource.HttpDataSource.Factory =
+                    if (uri.scheme?.lowercase()?.startsWith("http") == true) {
+                        val creds = HttpBasicDigestAuthenticator.parseCredentialsFromUri(uri)
+                        val encodedUserInfo = uri.encodedUserInfo
+                        if (creds != null && !encodedUserInfo.isNullOrBlank()) {
+                            finalUriStr = uriStr.replaceFirst("://$encodedUserInfo@", "://")
+                            val okHttpClient = okhttp3.OkHttpClient.Builder()
+                                .ignoreSslErrors()
+                                .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                                .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                                .authenticator(HttpBasicDigestAuthenticator(creds.first, creds.second))
+                                .build()
+                            androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okHttpClient)
+                        } else {
+                            androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                                .setAllowCrossProtocolRedirects(true)
+                                .setConnectTimeoutMs(8000)
+                                .setReadTimeoutMs(10000)
+                        }
+                    } else {
+                        androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                            .setAllowCrossProtocolRedirects(true)
+                            .setConnectTimeoutMs(8000)
+                            .setReadTimeoutMs(10000)
                     }
-                }
                 
                 val defaultDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context, httpDataSourceFactory)
                 val dataSource = defaultDataSourceFactory.createDataSource()

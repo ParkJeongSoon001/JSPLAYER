@@ -340,21 +340,21 @@ class LocalHttpServer(
 
         Log.d(TAG, "WebDAV clean URL 생성: $cleanUrl")
 
-        // 인증 헤더 생성 (Basic Auth)
-        val authHeader = if (userName.isNotBlank()) {
-            okhttp3.Credentials.basic(userName, password)
+        // Basic + Digest 겸용 인증기 (ipTIME NAS 등 Digest 서버 지원)
+        val authenticator = if (userName.isNotBlank()) {
+            HttpBasicDigestAuthenticator(userName, password)
         } else null
 
         // 파일 크기 조회: HEAD 요청 사용 (PROPFIND보다 훨씬 빠름)
         val fileSize = try {
-            val client = okhttp3.OkHttpClient.Builder()
+            val clientBuilder = okhttp3.OkHttpClient.Builder()
                 .ignoreSslErrors()
                 .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-            val requestBuilder = okhttp3.Request.Builder().url(cleanUrl).head()
-            if (authHeader != null) requestBuilder.header("Authorization", authHeader)
-            val response = client.newCall(requestBuilder.build()).execute()
+            if (authenticator != null) clientBuilder.authenticator(authenticator)
+            val client = clientBuilder.build()
+            val request = okhttp3.Request.Builder().url(cleanUrl).head().build()
+            val response = client.newCall(request).execute()
             val size = response.header("Content-Length")?.toLongOrNull() ?: -1L
             response.close()
             Log.d(TAG, "WebDAV 파일 크기 조회 성공 (HEAD): $size bytes")
@@ -371,14 +371,14 @@ class LocalHttpServer(
             inputStreamProvider = {
                 try {
                     Log.d(TAG, "🌐 WebDAV 스트림 연결 시작: $cleanUrl")
-                    val client = okhttp3.OkHttpClient.Builder()
+                    val clientBuilder = okhttp3.OkHttpClient.Builder()
                         .ignoreSslErrors()
                         .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
                         .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS)  // 스트리밍은 무제한
-                        .build()
-                    val requestBuilder = okhttp3.Request.Builder().url(cleanUrl).get()
-                    if (authHeader != null) requestBuilder.header("Authorization", authHeader)
-                    val response = client.newCall(requestBuilder.build()).execute()
+                    if (authenticator != null) clientBuilder.authenticator(authenticator)
+                    val client = clientBuilder.build()
+                    val request = okhttp3.Request.Builder().url(cleanUrl).get().build()
+                    val response = client.newCall(request).execute()
                     if (response.isSuccessful) {
                         Log.d(TAG, "✅ WebDAV 스트림 연결 성공 (${response.code})")
                         response.body?.byteStream()
@@ -396,17 +396,18 @@ class LocalHttpServer(
             rangeStreamProvider = { start, end ->
                 try {
                     Log.d(TAG, "🌐 WebDAV Range 스트림 연결: bytes=$start-$end")
-                    val client = okhttp3.OkHttpClient.Builder()
+                    val clientBuilder = okhttp3.OkHttpClient.Builder()
                         .ignoreSslErrors()
                         .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
                         .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
-                        .build()
-                    val requestBuilder = okhttp3.Request.Builder()
+                    if (authenticator != null) clientBuilder.authenticator(authenticator)
+                    val client = clientBuilder.build()
+                    val request = okhttp3.Request.Builder()
                         .url(cleanUrl)
                         .get()
                         .header("Range", "bytes=$start-$end")
-                    if (authHeader != null) requestBuilder.header("Authorization", authHeader)
-                    val response = client.newCall(requestBuilder.build()).execute()
+                        .build()
+                    val response = client.newCall(request).execute()
                     if (response.isSuccessful || response.code == 206) {
                         Log.d(TAG, "✅ WebDAV Range 스트림 성공 (${response.code})")
                         response.body?.byteStream()
