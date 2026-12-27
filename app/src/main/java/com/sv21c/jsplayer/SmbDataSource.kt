@@ -4,13 +4,19 @@ import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.extractor.DefaultExtractorInput
+import androidx.media3.extractor.text.SubtitleParser
+import androidx.media3.extractor.ts.TsExtractor
 import jcifs.CIFSContext
 import jcifs.smb.SmbFile
 import jcifs.smb.SmbRandomAccessFile
 import java.io.IOException
 
 class SmbDataSource(
-    private val contextProvider: (Uri) -> CIFSContext
+    private val contextProvider: (Uri) -> CIFSContext = { uri ->
+        val userInfo = uri.userInfo.orEmpty()
+        SmbManager.buildContext(userInfo.substringBefore(":"), userInfo.substringAfter(":", ""))
+    }
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     private var file: SmbRandomAccessFile? = null
@@ -20,7 +26,7 @@ class SmbDataSource(
     private var opened: Boolean = false
 
     override fun open(dataSpec: DataSpec): Long {
-        android.util.Log.d("SmbDataSource", "open() called: uri=${dataSpec.uri}, position=${dataSpec.position}, length=${dataSpec.length}")
+        android.util.Log.d("SmbDataSource", "open() position=${dataSpec.position}, length=${dataSpec.length}")
         try {
             uri = dataSpec.uri
             transferInitializing(dataSpec)
@@ -106,5 +112,19 @@ class SmbDataSource(
                 transferEnded()
             }
         }
+    }
+}
+
+internal fun isSmbTransportStream(uri: Uri): Boolean {
+    val dataSource = SmbDataSource()
+    val extractor = TsExtractor(SubtitleParser.Factory.UNSUPPORTED)
+    return try {
+        val length = dataSource.open(DataSpec(uri))
+        extractor.sniff(DefaultExtractorInput(dataSource, 0L, length))
+    } catch (_: IOException) {
+        false
+    } finally {
+        extractor.release()
+        dataSource.close()
     }
 }

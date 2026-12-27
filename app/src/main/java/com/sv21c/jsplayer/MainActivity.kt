@@ -47,8 +47,14 @@ import androidx.compose.ui.unit.em
 import com.sv21c.jsplayer.R
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.HttpUtil
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.extractor.ExtractorInput
+import androidx.media3.extractor.ForwardingExtractor
+import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.ui.PlayerView
 import com.sv21c.jsplayer.ui.theme.JSPLAYERTheme
 import androidx.activity.result.contract.ActivityResultContracts
@@ -3666,6 +3672,8 @@ fun VideoPlayerScreen(
     var vlcTargetSeekPosition by remember { androidx.compose.runtime.mutableStateOf<Long?>(null) }
     var lastSeekTriggerTime by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     val appContext = remember(context) { context.applicationContext }
+    val isSmbAvi = videoUrl.startsWith("smb://", ignoreCase = true) &&
+        videoUrl.substringBefore('?').endsWith(".avi", ignoreCase = true)
     val vlcPlayer = remember {
         VlcPlayerWrapper(appContext).apply {
             onError = { msg ->
@@ -3864,19 +3872,15 @@ fun VideoPlayerScreen(
             }
 
         val defaultDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(appContext, httpDataSourceFactory)
+        val logHttpRanges =
+            (appContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 ||
+                Log.isLoggable("DlnaRange", Log.DEBUG)
         
         val customDataSourceFactory = androidx.media3.datasource.DataSource.Factory {
             val defaultDataSource = defaultDataSourceFactory.createDataSource()
             object : androidx.media3.datasource.DataSource {
                 private var activeDataSource: androidx.media3.datasource.DataSource? = null
-                private val smbDataSource by lazy {
-                    SmbDataSource { uri ->
-                        val userInfo = uri.userInfo
-                        val userName = userInfo?.substringBefore(":") ?: ""
-                        val password = userInfo?.substringAfter(":") ?: ""
-                        SmbManager.buildContext(userName, password)
-                    }
-                }
+                private val smbDataSource by lazy { SmbDataSource() }
                 private val ftpDataSource by lazy { FtpDataSource(ftpEncoding) }
                 private val ftpUnseekableDataSource by lazy { UnseekableDataSource(FtpDataSource(ftpEncoding)) }
                 private val sftpDataSource by lazy { SftpDataSource() }
@@ -3891,14 +3895,43 @@ fun VideoPlayerScreen(
 
                 override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
                     val scheme = dataSpec.uri.scheme?.lowercase()
-                    activeDataSource = when (scheme) {
+                    val dataSource = when (scheme) {
                         "smb" -> smbDataSource
                         "ftp", "ftps" -> ftpDataSource
                         "sftp" -> sftpDataSource
                         else -> defaultDataSource
                     }
-                    return activeDataSource!!.open(dataSpec)
+                    activeDataSource = dataSource
+                    if (!logHttpRanges || (scheme != "http" && scheme != "https")) {
+                        return dataSource.open(dataSpec)
+                    }
+
+                    val configuredRange = dataSpec.httpRequestHeaders.entries
+                        .firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value
+                        ?: finalHeaders.entries.firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value
+                    val generatedRange = HttpUtil.buildRangeRequestHeader(dataSpec.position, dataSpec.length)
+                    val requestRange = if (extractedHttpCreds != null && configuredRange != null && generatedRange != null) {
+                        // OkHttpDataSource adds the generated header alongside a configured Range.
+                        "$configuredRange | $generatedRange"
+                    } else {
+                        generatedRange ?: configuredRange ?: "(none)"
+                    }
+                    val request = "position=${dataSpec.position} length=${dataSpec.length} Range=$requestRange"
+                    Log.d("DlnaRange", "Request $request")
+
+                    val length = try {
+                        dataSource.open(dataSpec)
+                    } catch (error: HttpDataSource.InvalidResponseCodeException) {
+                        Log.d("DlnaRange", "Response HTTP ${error.responseCode} $request Content-Range=${contentRange(error.headerFields)}")
+                        throw error
+                    }
+                    Log.d("DlnaRange", "Response $request Content-Range=${contentRange(dataSource.responseHeaders)}")
+                    return length
                 }
+
+                private fun contentRange(headers: Map<String, List<String>>): String =
+                    headers.entries.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+                        ?.value?.joinToString() ?: "(none)"
 
                 override fun read(buffer: ByteArray, offset: Int, readLength: Int): Int {
                     return activeDataSource?.read(buffer, offset, readLength) ?: -1
@@ -3918,12 +3951,34 @@ fun VideoPlayerScreen(
         }
 
         val customExtractorsFactory = androidx.media3.extractor.ExtractorsFactory {
-            val defaultExtractors = androidx.media3.extractor.DefaultExtractorsFactory().createExtractors()
+            val factory = androidx.media3.extractor.DefaultExtractorsFactory()
+            if (isSmbAvi) {
+                // TS recordings can have sparse PCR timestamps near the ends of the file.
+                factory.setTsExtractorTimestampSearchBytes(1024 * 1024)
+            }
+            val defaultExtractors = factory.createExtractors()
             val list = mutableListOf<androidx.media3.extractor.Extractor>()
             list.add(com.sv21c.jsplayer.avi.AviExtractor())
             for (extractor in defaultExtractors) {
                 if (extractor.javaClass.name != "androidx.media3.extractor.avi.AviExtractor") {
-                    list.add(extractor)
+                    if (extractor.underlyingImplementation is MatroskaExtractor) {
+                        list.add(object : ForwardingExtractor(extractor) {
+                            override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
+                                try {
+                                    return super.read(input, seekPosition)
+                                } catch (error: IllegalStateException) {
+                                    if (error.message == "No valid varint length mask found") {
+                                        // VarintReader has already consumed the invalid first byte.
+                                        val offset = input.position - 1
+                                        Log.e("MkvOffset", "offset=$offset (0x${offset.toString(16)})")
+                                    }
+                                    throw error
+                                }
+                            }
+                        })
+                    } else {
+                        list.add(extractor)
+                    }
                 }
             }
             android.util.Log.i("ExoPlayer_Debug", "Using Custom AviExtractor at index 0 for legacy codec support (DIV3/XVID)")
@@ -4107,15 +4162,20 @@ fun VideoPlayerScreen(
             return@LaunchedEffect
         }
         
-        // ── AVI 파일 조기 감지 → VLC 즉시 전환 ──────────────────────
-        // AVI+Xvid/DivX는 Android 디코더가 모두 실패하므로 재시도 없이 바로 VLC 사용
+        // Use VLC for legacy AVI, unless the SMB file actually contains MPEG-TS.
         if (!useVlcFallback && ffmpegFallbackRetry == 0) {
             val ext = videoUrl.substringAfterLast('.', "").substringBefore('?').lowercase()
             if (ext in setOf("avi", "divx", "xvid")) {
-                android.util.Log.i("ExoPlayer_Debug",
-                    "📹 AVI 파일 감지 ($ext) → ExoPlayer 건너뛰고 VLC 즉시 사용")
-                useVlcFallback = true
-                return@LaunchedEffect
+                val isTransportStream = isSmbAvi && kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    isSmbTransportStream(Uri.parse(getSafeEncodedUrl(videoUrl)))
+                }
+                if (!isTransportStream) {
+                    android.util.Log.i("ExoPlayer_Debug",
+                        "📹 AVI 파일 감지 ($ext) → ExoPlayer 건너뛰고 VLC 즉시 사용")
+                    useVlcFallback = true
+                    return@LaunchedEffect
+                }
+                Log.i("ExoPlayer_Debug", "SMB AVI contains MPEG-TS; using Media3 for duration and seeking")
             }
             // ── 오디오 파일 조기 감지 → VLC 즉시 전환 ──────────────────────
             // DLNA 트랜스코더 URL은 확장자로 판별 불가하므로 isAudio(UPnP Class) + 타이틀 확장자 모두 검사
@@ -9196,8 +9256,7 @@ fun HomeScreen(
                     }
                 }
 
-                // 커피 한잔 보내기 메뉴 표시 여부 (로직 유지, UI만 숨김)
-                val showSupportMenu = false
+                val showSupportMenu = true
                 if (showSupportMenu) {
                     Spacer(Modifier.height(12.dp))
 
